@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from unittest import mock
+
 from absl.testing import absltest
 from absl.testing import parameterized
 from jax import numpy as jnp
@@ -50,6 +52,46 @@ class JaxSupportTest(parameterized.TestCase):
     rendered = treescope.external.jax_support.faster_array_repr(keys)
 
     self.assertEqual(rendered, repr(keys))
+
+  def test_truncate_explicitly_sharded_array(self):
+    # Regression test for https://github.com/google-deepmind/treescope/issues/70
+    if not hasattr(jax.sharding, "AxisType") or not hasattr(
+        jax.sharding, "auto_axes"
+    ):
+      self.skipTest("Explicit sharding is not available in this JAX version.")
+    if jax.device_count() < 2:
+      self.skipTest(
+          "Needs at least 2 devices (for example, set"
+          " XLA_FLAGS=--xla_force_host_platform_device_count=4)."
+      )
+    num_devices = 4 if jax.device_count() >= 4 else 2
+    mesh = jax.make_mesh(
+        (num_devices,),
+        ("tp",),
+        axis_types=(jax.sharding.AxisType.Explicit,),
+        devices=jax.devices()[:num_devices],
+    )
+    array = jax.device_put(
+        jnp.arange(100 * 100, dtype=jnp.float32).reshape(100, 100),
+        jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec("tp")),
+    )
+
+    # Force the jitted path, which is what large arrays use.
+    with mock.patch.object(
+        treescope.external.jax_support, "SUMMARIZE_USING_NUMPY_THRESHOLD", 0
+    ):
+      truncated, valid = treescope.external.jax_support.truncate_array_and_mask(
+          array, jnp.ones((1, 1), dtype=bool), (3, 3)
+      )
+
+    # 3 edge items on each side plus one placeholder in the middle.
+    self.assertEqual(truncated.shape, (7, 7))
+    self.assertEqual(valid.shape, (7, 7))
+    self.assertEqual(float(truncated[0, 0]), 0.0)
+    self.assertEqual(float(truncated[0, -1]), 99.0)
+    self.assertEqual(float(truncated[-1, -1]), 100 * 100 - 1)
+    self.assertFalse(bool(valid[3, 3]))
+    self.assertTrue(bool(valid[0, 0]))
 
 
 if __name__ == "__main__":

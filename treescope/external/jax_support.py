@@ -111,6 +111,42 @@ def safe_to_summarize(array: jax.Array) -> bool:
   return thresh is None or array.size < thresh
 
 
+def _explicit_sharding_axes(array):
+  """Returns the mesh and explicit axes if an array is explicitly sharded.
+
+  With explicit sharding (``jax.sharding.AxisType.Explicit``), the sharding is
+  part of the array's type, so slicing a sharded axis to a size that is not
+  divisible by the mesh axis raises a ``ShardingTypeError`` while tracing.
+
+  Args:
+    array: The array or tracer to check.
+
+  Returns:
+    A ``(mesh, explicit_axis_names)`` tuple if any axis of the array is sharded
+    over an explicit mesh axis, otherwise None. The mesh may be abstract. Always
+    None on JAX versions without explicit sharding.
+  """
+  try:
+    sharding = jax.typeof(array).sharding
+    explicit = jax.sharding.AxisType.Explicit
+  except AttributeError:
+    return None
+  mesh = getattr(sharding, "mesh", None)
+  spec = getattr(sharding, "spec", None)
+  if mesh is None or spec is None:
+    return None
+  explicit_axes = tuple(
+      name
+      for name, axis_type in zip(mesh.axis_names, mesh.axis_types)
+      if axis_type == explicit
+  )
+  for entry in spec:
+    names = entry if isinstance(entry, tuple) else (entry,)
+    if any(name in explicit_axes for name in names if name is not None):
+      return mesh, explicit_axes
+  return None
+
+
 def _truncate_part_with_slices(
     array: jax.Array,
     mask: jax.Array,
@@ -142,7 +178,21 @@ def _truncate_part_with_slices(
   if not remaining_edge_items_per_axis:
     # Perform the base case slice.
     assert len(prefix_slices) == len(array.shape)
-    truncated_array = array[prefix_slices]
+    explicit = _explicit_sharding_axes(array) if xnp is not np else None
+    if explicit is not None:
+      mesh, explicit_axes = explicit
+      # The slices usually have odd sizes that are not divisible by the mesh,
+      # which explicit sharding rejects while tracing. Slice with the mesh axes
+      # treated as auto and ask for a fully-replicated result instead.
+      truncated_array = jax.sharding.auto_axes(
+          lambda x: x[prefix_slices],
+          axes=explicit_axes,
+          out_sharding=jax.sharding.NamedSharding(
+              mesh, jax.sharding.PartitionSpec()
+          ),
+      )(array)
+    else:
+      truncated_array = array[prefix_slices]
 
     valid_mask_slices = tuple(
         slice(None) if mask.shape[i] == 1 else array_slice
