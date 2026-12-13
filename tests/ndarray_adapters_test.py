@@ -236,6 +236,30 @@ class NdarrayAdaptersTest(parameterized.TestCase):
         "float32(6,) ≈3.3 ±2.6 [≥1.0, ≤7.0] nonzero:6 nan:1 inf:1 -inf:1",
     )
 
+  def test_summary_handles_timedelta_arrays(self):
+    # `np.timedelta64` is a subtype of `np.signedinteger`, so timedelta arrays
+    # take the integer summary path, but their scalars format as strings. The
+    # integer format spec used to raise, which broke rendering the whole array.
+    array = np.array([[0, 5], [7, 2]], dtype="timedelta64[s]")
+    adapter = type_registries.lookup_ndarray_adapter(array)
+    summary = helpers.ensure_text(adapter.get_array_summary(array, fast=False))
+    self.assertEqual(
+        summary.split(" ", 1)[1],
+        "timedelta64[s](2, 2) [≥0 seconds, ≤7 seconds] zero:1 nonzero:3",
+    )
+
+    # The summary is part of the node rendering, so rendering must not raise.
+    self.assertIn("timedelta64", treescope.render_to_text(array))
+
+  def test_summary_keeps_underscores_for_large_integers(self):
+    array = np.array([[1_234_567, -7_654_321]], dtype=np.int64)
+    adapter = type_registries.lookup_ndarray_adapter(array)
+    summary = helpers.ensure_text(adapter.get_array_summary(array, fast=False))
+    self.assertEqual(
+        summary.split(" ", 1)[1],
+        "int64(1, 2) [≥-7_654_321, ≤1_234_567] nonzero:2",
+    )
+
   def test_pytorch_named_axes_info(self):
     if not hasattr(torch.Tensor, "rename"):
       self.skipTest("PyTorch named tensors are not supported in this version")
