@@ -84,6 +84,26 @@ def _truncate_and_copy(
       )
 
 
+def _format_integer_bound(value: Any) -> str:
+  """Formats an integer-like scalar, using underscores between digit groups.
+
+  `np.timedelta64` scalars are instances of `np.signedinteger`, so timedelta
+  arrays take the integer summary path, but their scalars format as strings
+  (`"7 seconds"`), which makes the `_d` format spec invalid. Fall back to the
+  default string form for those.
+
+  Args:
+    value: The scalar to format.
+
+  Returns:
+    The formatted scalar.
+  """
+  try:
+    return format(value, "_d")
+  except (TypeError, ValueError):
+    return str(value)
+
+
 class NumpyArrayAdapter(ndarray_adapters.NDArrayAdapter[np.ndarray]):
   """NDArray adapter for numpy arrays."""
 
@@ -168,7 +188,10 @@ class NumpyArrayAdapter(ndarray_adapters.NDArrayAdapter[np.ndarray]):
           )
 
       if is_integer:
-        summary_parts.append(f" [≥{np.min(array):_d}, ≤{np.max(array):_d}]")
+        summary_parts.append(
+            f" [≥{_format_integer_bound(np.min(array))},"
+            f" ≤{_format_integer_bound(np.max(array))}]"
+        )
 
       if is_floating or is_integer:
         ct_zero = np.count_nonzero(array == 0)
