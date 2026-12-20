@@ -19,6 +19,7 @@ import re
 from absl.testing import absltest
 from treescope import context
 from treescope import dataclass_util
+from treescope._internal import html_escaping
 
 
 class ContextualValueTest(absltest.TestCase):
@@ -108,6 +109,17 @@ class DataclassUtilTest(absltest.TestCase):
         self.bar = weird_arg
 
     self.assertFalse(dataclass_util.init_takes_fields(MyDataclass))
+
+
+class HtmlEscapingTest(absltest.TestCase):
+  """Tests for _internal/html_escaping.py."""
+
+  def test_heuristic_strip_javascript_comments_trailing_line(self):
+    source = "const a = 1; // mid\nconst b = 2; // eof"
+    expected = "const a = 1; \nconst b = 2; "
+    self.assertEqual(
+        html_escaping.heuristic_strip_javascript_comments(source), expected
+    )
 
 
 if __name__ == "__main__":
