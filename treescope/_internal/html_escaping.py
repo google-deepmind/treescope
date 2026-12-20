@@ -46,5 +46,5 @@ def heuristic_strip_javascript_comments(js_source: str) -> str:
   no_block_comments = re.sub(
       r"/\*((?!\*/).)*\*/", "", js_source, flags=re.MULTILINE | re.DOTALL
   )
-  no_line_comments = re.sub(r"//[^\n]*\n", "\n", no_block_comments)
+  no_line_comments = re.sub(r"//[^\n]*", "", no_block_comments)
   return no_line_comments
