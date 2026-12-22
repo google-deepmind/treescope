@@ -24,6 +24,7 @@ from treescope import lowering
 from treescope import renderers
 from treescope import rendering_parts
 from treescope import type_registries
+from treescope._internal.handlers import shared_value_postprocessor
 
 
 active_renderer: context.ContextualValue[renderers.TreescopeRenderer] = (
@@ -187,6 +188,8 @@ def render_to_html(
     roundtrip_mode: bool = False,
     ignore_exceptions: bool = False,
     compressed: bool = True,
+    *,
+    render_shared_once: bool = False,
 ) -> str:
   """Renders an object to HTML using the default renderer.
 
@@ -197,12 +200,26 @@ def render_to_html(
       show a fallback for those subtrees, instead of failing the entire
       renderer.
     compressed: Whether to compress the output HTML.
+    render_shared_once: Whether to link to an already rendered mutable object
+      instead of rendering it again. Ignored when `roundtrip_mode` is true.
 
   Returns:
     HTML source code for the foldable representation of the object.
   """
+  if render_shared_once and not roundtrip_mode:
+    renderer = shared_value_postprocessor.renderer_with_shared_links(
+        active_renderer.get()
+    )
+    with active_renderer.set_scoped(renderer):
+      foldable_ir_with_annotations = build_foldable_representation(
+          value, ignore_exceptions=ignore_exceptions
+      )
+  else:
+    foldable_ir_with_annotations = build_foldable_representation(
+        value, ignore_exceptions=ignore_exceptions
+    )
   foldable_ir = rendering_parts.build_full_line_with_annotations(
-      build_foldable_representation(value, ignore_exceptions=ignore_exceptions)
+      foldable_ir_with_annotations
   )
   return lowering.render_to_html_as_root(
       foldable_ir, roundtrip_mode, compressed=compressed
