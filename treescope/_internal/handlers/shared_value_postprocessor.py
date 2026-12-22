@@ -19,8 +19,11 @@ all references to the same object.
 """
 
 import contextlib
+import contextvars
 import dataclasses
+import html
 import io
+import uuid
 from typing import Any, Optional, Sequence
 
 from treescope import context
@@ -29,6 +32,7 @@ from treescope import rendering_parts
 from treescope import type_registries
 from treescope._internal import html_escaping
 from treescope._internal.parts import basic_parts
+from treescope._internal.parts import foldable_impl
 from treescope._internal.parts import part_interface
 
 
@@ -354,3 +358,173 @@ def check_for_shared_values(
     )
 
   return rendering
+
+
+_SHARED_LINK_SCRIPT = part_interface.JavaScriptDefn(
+    html_escaping.without_repeated_whitespace("""
+        this.getRootNode().host.defns.jump_shared_object = (link,event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const root = link.getRootNode();
+          const target = root.getElementById(link.dataset.sharedTarget);
+          if (target === null) return;
+          for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+            if (parent.classList.contains("foldable_node")) {
+              const toggle = parent.querySelector(":scope > label > input.foldable_node_toggle");
+              if (toggle) toggle.checked = true;
+            }
+          }
+          target.scrollIntoView({block:"nearest"});
+          target.focus({preventScroll:true});
+        };
+    """)
+)
+_LINK_TARGETS_IN_HTML = object()
+
+
+@dataclasses.dataclass
+class _LinkedRendering:
+  """One computed object view that can be emitted at any visible occurrence."""
+
+  type_name: str
+  original_path: str
+  anchor: str
+  body: rendering_parts.RenderableTreePart
+  shared: bool = False
+  styles: dict = dataclasses.field(default_factory=dict)
+
+  def label(self, path: str) -> str:
+    return f"Shared {self.type_name}: {path or '(root)'}"
+
+  def html_setup_parts(self, setup_context):
+    if setup_context not in self.styles:
+      self.styles[setup_context] = self.body.html_setup_parts(setup_context)
+    if self.shared:
+      return self.styles[setup_context] | {_SHARED_LINK_SCRIPT}
+    return self.styles[setup_context]
+
+  def emit_html(self, stream, at_beginning_of_line, render_context, path):
+    physical_path = foldable_impl.rebase_keypath(path, render_context)
+    if self.shared:
+      targets = render_context.setdefault(_LINK_TARGETS_IN_HTML, {})
+      if self.anchor in targets:
+        visible_path = targets[self.anchor]
+        stream.write(
+            f'<a href="#{self.anchor}" data-shared-target="{self.anchor}" '
+            'onclick="this.getRootNode().host.defns.jump_shared_object('
+            'this,event)">'
+            f"{html.escape(self.label(visible_path))}</a>"
+        )
+        return
+      targets[self.anchor] = physical_path
+      stream.write(
+          f'<span id="{self.anchor}" tabindex="-1" '
+          'class="treescope-shared-anchor"></span>'
+      )
+    if self.original_path != physical_path:
+      render_context = render_context.copy()
+      stack = render_context.get(foldable_impl.KEYPATH_REBASE_STACK, ())
+      render_context[foldable_impl.KEYPATH_REBASE_STACK] = (
+          *stack, (self.original_path, physical_path)
+      )
+    self.body.render_to_html(
+        stream,
+        at_beginning_of_line=at_beginning_of_line,
+        render_context=render_context,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _OriginalOrSharedLink(basic_parts.DeferringToChild):
+  child: rendering_parts.RenderableTreePart
+  entry: _LinkedRendering
+  path: str
+
+  def html_setup_parts(self, setup_context, /):
+    return self.entry.html_setup_parts(setup_context)
+
+  def render_to_html(
+      self, stream, *, at_beginning_of_line=False, render_context
+  ):
+    self.entry.emit_html(stream, at_beginning_of_line, render_context, self.path)
+
+
+@dataclasses.dataclass(frozen=True)
+class _SharedLinkOrOriginal(basic_parts.Text):
+  entry: _LinkedRendering
+  path: str
+
+  def html_setup_parts(self, setup_context, /):
+    return self.entry.html_setup_parts(setup_context)
+
+  def render_to_html(
+      self, stream, *, at_beginning_of_line=False, render_context
+  ):
+    self.entry.emit_html(stream, at_beginning_of_line, render_context, self.path)
+
+
+@dataclasses.dataclass
+class _LinkContext:
+  references: dict[int, tuple[Any, _LinkedRendering]]
+  active: set[int]
+  prefix: str
+
+
+_link_context = contextvars.ContextVar("_link_context", default=None)
+
+
+@contextlib.contextmanager
+def _setup_shared_links():
+  token = _link_context.set(
+      _LinkContext({}, set(), f"treescope-shared-{uuid.uuid4().hex}-")
+  )
+  try:
+    yield
+  finally:
+    _link_context.reset(token)
+
+
+def _render_shared_link(node, path, node_renderer):
+  tracker = _link_context.get()
+  assert tracker is not None
+  node_id = id(node)
+  if path is None or node_id in tracker.active or _is_safe_to_share(node):
+    return NotImplemented
+  if node_id in tracker.references:
+    original, entry = tracker.references[node_id]
+    assert original is node
+    entry.shared = True
+    return rendering_parts.RenderableAndLineAnnotations(
+        _SharedLinkOrOriginal(entry.label(entry.original_path), entry, path),
+        rendering_parts.build_copy_button(path),
+    )
+  tracker.active.add(node_id)
+  try:
+    rendering = node_renderer(node, path)
+  finally:
+    tracker.active.remove(node_id)
+  entry = _LinkedRendering(
+      type(node).__name__,
+      path,
+      tracker.prefix + str(len(tracker.references)),
+      rendering.renderable,
+  )
+  tracker.references[node_id] = (node, entry)
+  return rendering_parts.RenderableAndLineAnnotations(
+      _OriginalOrSharedLink(rendering.renderable, entry, path),
+      rendering.annotations,
+  )
+
+
+def renderer_with_shared_links(renderer: renderers.TreescopeRenderer):
+  """Returns an HTML renderer that displays each shared mutable object once."""
+  hooks = list(renderer.wrapper_hooks)
+  if check_for_shared_values in hooks:
+    hooks.insert(hooks.index(check_for_shared_values), _render_shared_link)
+  else:
+    hooks.append(_render_shared_link)
+  return dataclasses.replace(
+      renderer,
+      wrapper_hooks=hooks,
+      context_builders=[_setup_shared_links, *renderer.context_builders],
+  )

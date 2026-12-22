@@ -41,7 +41,7 @@ def build_copy_button(path: str | None) -> RenderableTreePart:
     return basic_parts.EmptyPart()
   else:
     return foldable_impl.StringCopyButton(
-        annotation="Copy path: ", copy_string=path
+        annotation="Copy path: ", copy_string=path, is_keypath=True
     )
 
 

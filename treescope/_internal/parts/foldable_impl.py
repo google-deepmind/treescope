@@ -242,6 +242,19 @@ class FoldableTreeNodeImpl(FoldableTreeNode):
 ################################################################################
 
 
+KEYPATH_REBASE_STACK = object()
+
+
+def rebase_keypath(path: str, render_context: dict[Any, Any]) -> str:
+  """Moves copy keypaths into the actual visible location of a shared view."""
+  for old, new in reversed(render_context.get(KEYPATH_REBASE_STACK, ())):
+    if path == old or (
+        path.startswith(old) and path[len(old):len(old) + 1] in {".", "["}
+    ):
+      path = new + path[len(old):]
+  return path
+
+
 @dataclasses.dataclass
 class StringCopyButton(RenderableTreePart):
   """Builds a button that, when clicked, copies the given path.
@@ -256,6 +269,7 @@ class StringCopyButton(RenderableTreePart):
 
   copy_string: str
   annotation: str = "Copy: "
+  is_keypath: bool = False
 
   def _compute_collapsed_width(self) -> int:
     return 0
@@ -372,9 +386,12 @@ class StringCopyButton(RenderableTreePart):
       render_context: dict[Any, Any],
   ):
     if self.copy_string is not None:
-      copy_string_attr = html_escaping.escape_html_attribute(self.copy_string)
+      copy_string = self.copy_string
+      if self.is_keypath and KEYPATH_REBASE_STACK in render_context:
+        copy_string = rebase_keypath(copy_string, render_context)
+      copy_string_attr = html_escaping.escape_html_attribute(copy_string)
       copy_string_property = html_escaping.escape_html_attribute(
-          repr(self.copy_string)
+          repr(copy_string)
       )
       annotation_property = html_escaping.escape_html_attribute(
           repr(self.annotation)
