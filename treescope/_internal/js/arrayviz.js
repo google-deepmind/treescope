@@ -492,6 +492,13 @@ const arrayviz = (() => {
             parts.push(substitution);
           }
         }
+      } else if (instr['type'] == 'axes_lookup') {
+        // Joint label tables are already cropped to the displayed coordinates.
+        let label = instr['lookup_table'];
+        for (const axis of instr['axes']) {
+          label = label[indices[axis]];
+        }
+        parts.push(label ?? '(unknown)');
       } else if (instr['type'] == 'axis_lookup') {
         let offset = indices[instr.axis];
         if (offset > instr['skip_start']) {

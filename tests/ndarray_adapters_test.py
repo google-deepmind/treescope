@@ -14,8 +14,10 @@
 
 """Tests for NDArray adapters and array visualization."""
 
+import json
 from logging import warn, warning
 import re
+from unittest import mock
 import warnings
 
 from absl.testing import absltest
@@ -152,6 +154,81 @@ class NdarrayAdaptersTest(parameterized.TestCase):
         self.assertEqual(
             summary_info_np.split(" ", 1)[1], summary_info.split(" ", 1)[1]
         )
+
+  def test_joint_axis_labels_follow_key_order_and_slider(self):
+    labels = [["a", "b"], ["c", "d"], ["e", "f"]]
+    figure = treescope.render_array(
+        np.zeros((2, 4, 3)),
+        sliders=[0],
+        axis_item_labels={1: np.array(list("wxyz")), (2, 0): labels},
+    )
+    instructions = self._formatting_instructions(figure)
+    lookups = [i for i in instructions if i["type"] == "axes_lookup"]
+    self.assertLen(lookups, 1)
+    self.assertEqual(lookups[0]["axes"], ["a2", "a0"])
+    self.assertEqual(lookups[0]["lookup_table"], labels)
+    self.assertIn("axis_lookup", [i["type"] for i in instructions])
+
+  def test_joint_axis_labels_crop_hidden_items(self):
+    labels = np.array([[f"{x}-{y}" for y in range(40)] for x in range(30)])
+    figure = treescope.render_array(
+        np.zeros(labels.shape),
+        axis_item_labels={(0, 1): labels},
+        truncate=True,
+        maximum_size=25,
+        cutoff_size_per_axis=5,
+        minimum_edge_items=1,
+    )
+    instructions = self._formatting_instructions(figure)
+    lookup = next(i for i in instructions if i["type"] == "axes_lookup")
+    table = lookup["lookup_table"]
+    self.assertEqual(table[0][0], "0-0")
+    self.assertEqual(table[-1][-1], "29-39")
+    self.assertIsNone(table[len(table) // 2][0])
+    self.assertIsNone(table[0][len(table[0]) // 2])
+    self.assertNotIn("15-20", str(table))
+
+  def test_joint_axis_label_keys(self):
+    array = np.zeros((2, 3))
+    with self.assertRaisesRegex(ValueError, "shape"):
+      treescope.render_array(array, axis_item_labels={(0, 1): [["short"]]})
+    with self.assertRaisesRegex(ValueError, "distinct"):
+      treescope.render_array(array, axis_item_labels={(0, 0): [["a"]]})
+    with self.assertRaisesRegex(ValueError, "Axis position 2"):
+      treescope.render_array(array, axis_item_labels={(0, 2): [["a"]]})
+    figure = treescope.render_array(
+        array, axis_item_labels={("missing", 1): [["absent"]]}
+    )
+    self.assertNotIn("absent", str(self._formatting_instructions(figure)))
+
+  def test_tuple_axis_name_takes_precedence(self):
+    array = np.zeros((2, 3))
+    adapter = type_registries.lookup_ndarray_adapter(array)
+    axes = (
+        ndarray_adapters.NamedPositionlessAxisInfo(("x", "y"), 2),
+        ndarray_adapters.NamedPositionlessAxisInfo("z", 3),
+    )
+    with mock.patch.object(
+        adapter, "get_axis_info_for_array_data", return_value=axes
+    ):
+      figure = treescope.render_array(
+          array,
+          axis_item_labels={
+              ("x", "y"): ["first", "second"],
+              (("x", "y"), "z"): [["a", "b", "c"], ["d", "e", "f"]],
+          },
+      )
+    instructions = self._formatting_instructions(figure)
+    self.assertIn("first", str(instructions))
+    self.assertIn("axes_lookup", [i["type"] for i in instructions])
+
+  def _formatting_instructions(self, figure):
+    rendered = figure.treescope_part.html_src
+    match = re.search(
+        r'<script type="application/json">(.*?)</script>', rendered
+    )
+    self.assertIsNotNone(match)
+    return json.loads(match.group(1))["valueFormattingInstructions"]
 
   def test_labels_for_missing_axis_names_are_ignored(self):
     array = np.arange(12).reshape((3, 4))

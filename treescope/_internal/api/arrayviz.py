@@ -24,7 +24,7 @@ from __future__ import annotations
 import collections
 import itertools
 import json
-from typing import Any, Literal, Sequence
+from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
 from treescope import context
@@ -123,7 +123,9 @@ def render_array(
     maximum_size: int = 10_000,
     cutoff_size_per_axis: int = 512,
     minimum_edge_items: int = 5,
-    axis_item_labels: dict[AxisName | int, list[str]] | None = None,
+    axis_item_labels: (
+        Mapping[AxisName, Sequence[Any] | np.ndarray] | None
+    ) = None,
     value_item_labels: dict[int, str] | None = None,
     axis_labels: dict[AxisName | int, str] | None = None,
     pixels_per_cell: int | float = 7,
@@ -242,7 +244,12 @@ def render_array(
         array when a pixel is clicked on. For convenience, names in this
         dictionary that don't match any axes in the input are simply ignored, so
         that you can pass the same labels while rendering arrays that may not
-        have the same axis names.
+        have the same axis names. To label combinations of coordinates, use a
+        tuple of axes and a nested sequence or NumPy array of strings in that
+        order. For example, for two batches of two tokens each, use
+        ``{(0, 1): [["a", "b"], ["c", "d"]]}`` to show a different token
+        label for each batch and position. A tuple that is itself an axis name
+        still labels that single axis.
       value_item_labels: For categorical data, an optional mapping from each
         value to a string. For instance, this could be the token value
         corresponding to each token ID in a sequence of tokens.
@@ -393,7 +400,7 @@ def _render_pretruncated(
     trim_outliers: bool,
     dynamic_colormap: bool | Literal["auto"],
     colormap: list[tuple[int, int, int]] | None,
-    axis_item_labels: dict[AxisName | int, list[str]] | None,
+    axis_item_labels: Mapping[AxisName, Sequence[Any] | np.ndarray] | None,
     value_item_labels: dict[int, str] | None,
     axis_labels: dict[AxisName | int, str] | None,
     pixels_per_cell: int | float = 7,
@@ -431,22 +438,39 @@ def _render_pretruncated(
     else:
       raise ValueError(f"Unrecognized axis info {type(info)}")
 
-  def _labels_by_info(labels):
-    result = {}
-    for key, value in labels.items():
-      if key in info_by_name_or_position:
-        result[info_by_name_or_position[key]] = value
-      elif isinstance(key, int):
-        raise ValueError(
-            f"Axis position {key} is out of range for an array with"
-            f" {positional_count} positional axes."
-        )
-      # Otherwise, this is an axis name that isn't in this array. We ignore it,
-      # so that the same labels can be reused for arrays with different axes.
-    return result
+  def _resolve_axis(key):
+    if key in info_by_name_or_position:
+      return info_by_name_or_position[key]
+    if isinstance(key, int):
+      raise ValueError(
+          f"Axis position {key} is out of range for an array with"
+          f" {positional_count} positional axes."
+      )
+    # Ignore missing names so labels can be shared across arrays.
+    return None
 
-  axis_labels_by_info = _labels_by_info(axis_labels)
-  axis_item_labels_by_info = _labels_by_info(axis_item_labels)
+  axis_labels_by_info = {}
+  for key, label in axis_labels.items():
+    if (info := _resolve_axis(key)) is not None:
+      axis_labels_by_info[info] = label
+
+  axis_item_labels_by_info = {}
+  joint_labels = []
+  for key, labels in axis_item_labels.items():
+    # A tuple can itself be an axis name. Resolve exact matches first.
+    if (info := _resolve_axis(key)) is not None:
+      axis_item_labels_by_info[info] = (
+          labels.tolist() if isinstance(labels, np.ndarray) else labels
+      )
+    elif isinstance(key, tuple) and len(key) >= 2:
+      infos = tuple(_resolve_axis(k) for k in key)
+      if None in infos:
+        continue
+      if len(set(infos)) != len(infos):
+        raise ValueError(
+            f"Expected distinct axes for axis_item_labels[{key!r}]"
+        )
+      joint_labels.append((key, infos, labels))
 
   skip_start_indices = [
       edge_items if edge_items is not None else axis_info.size
@@ -476,6 +500,7 @@ def _render_pretruncated(
   formatting_instructions.append({"type": "literal", "value": "array"})
 
   axis_label_instructions = []
+  label_names = {}
 
   if has_name_only:
     formatting_instructions.append({"type": "literal", "value": "[{"})
@@ -512,24 +537,7 @@ def _render_pretruncated(
         label_name = f"{str(axis_info.axis_name)}"
         data_axis_labels[data_axis] = f"{label_name}: {axis_info.size}"
 
-      if axis_info in axis_item_labels_by_info:
-        axis_label_instructions.extend([
-            {"type": "literal", "value": f"\n{label_name} @ "},
-            {
-                "type": "index",
-                "axis": f"a{data_axis}",
-                "skip_start": skip_start_indices[data_axis],
-                "skip_end": skip_end_indices[data_axis],
-            },
-            {"type": "literal", "value": ": "},
-            {
-                "type": "axis_lookup",
-                "axis": f"a{data_axis}",
-                "skip_start": skip_start_indices[data_axis],
-                "skip_end": skip_end_indices[data_axis],
-                "lookup_table": axis_item_labels_by_info[axis_info],
-            },
-        ])
+      label_names[axis_info] = label_name
 
     formatting_instructions.append({"type": "literal", "value": "}]"})
 
@@ -562,29 +570,72 @@ def _render_pretruncated(
         else:
           data_axis_labels[data_axis] = f"{label_name}: {axis_info.size}"
 
-      if axis_info in axis_item_labels_by_info:
-        axis_label_instructions.extend([
-            {"type": "literal", "value": f"\n{label_name} @ "},
-            {
-                "type": "index",
-                "axis": f"a{data_axis}",
-                "skip_start": skip_start_indices[data_axis],
-                "skip_end": skip_end_indices[data_axis],
-            },
-            {"type": "literal", "value": ": "},
-            {
-                "type": "axis_lookup",
-                "axis": f"a{data_axis}",
-                "skip_start": skip_start_indices[data_axis],
-                "skip_end": skip_end_indices[data_axis],
-                "lookup_table": axis_item_labels_by_info[axis_info],
-            },
-        ])
+      label_names[axis_info] = label_name
 
     formatting_instructions.append({"type": "literal", "value": "]"})
 
   formatting_instructions.append({"type": "literal", "value": "\n  = "})
   formatting_instructions.append({"type": "value"})
+
+  for axis_info, label_name in label_names.items():
+    data_axis = data_axis_from_axis_info[axis_info]
+    if axis_info in axis_item_labels_by_info:
+      axis_label_instructions.extend([
+          {"type": "literal", "value": f"\n{label_name} @ "},
+          {
+              "type": "index",
+              "axis": f"a{data_axis}",
+              "skip_start": skip_start_indices[data_axis],
+              "skip_end": skip_end_indices[data_axis],
+          },
+          {"type": "literal", "value": ": "},
+          {
+              "type": "axis_lookup",
+              "axis": f"a{data_axis}",
+              "skip_start": skip_start_indices[data_axis],
+              "skip_end": skip_end_indices[data_axis],
+              "lookup_table": axis_item_labels_by_info[axis_info],
+          },
+      ])
+
+  for key, infos, labels in joint_labels:
+    data_axes = [data_axis_from_axis_info[info] for info in infos]
+    table = np.asarray(labels)
+    expected_shape = tuple(info.size for info in infos)
+    if table.shape != expected_shape:
+      raise ValueError(
+          f"Expected shape {expected_shape} for axis_item_labels[{key!r}],"
+          f" got {table.shape}"
+      )
+
+    # Use display coordinates for lookups, including slider positions. Crop
+    # labels with the same per-axis cuts as the data before serializing.
+    adapter = type_registries.lookup_ndarray_adapter(table)
+    assert adapter is not None
+    visible, mask = adapter.get_array_data_with_truncation(
+        array=table,
+        mask=None,
+        edge_items_per_axis=tuple(edge_items_per_axis[i] for i in data_axes),
+    )
+    names = ", ".join(label_names[info] for info in infos)
+    axis_label_instructions.append(
+        {"type": "literal", "value": f"\n({names}) @ ("}
+    )
+    for i, axis in enumerate(data_axes):
+      if i:
+        axis_label_instructions.append({"type": "literal", "value": ", "})
+      axis_label_instructions.append({
+          "type": "index",
+          "axis": f"a{axis}",
+          "skip_start": skip_start_indices[axis],
+          "skip_end": skip_end_indices[axis],
+      })
+    axis_label_instructions.append({"type": "literal", "value": "): "})
+    axis_label_instructions.append({
+        "type": "axes_lookup",
+        "axes": [f"a{i}" for i in data_axes],
+        "lookup_table": np.where(mask, visible, None).tolist(),
+    })
 
   # Step 7: Infer the colormap and rendering strategy.
 
