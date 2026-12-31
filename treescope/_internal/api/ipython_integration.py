@@ -215,51 +215,8 @@ def show(
     IPython.display.display(figures.inline(*args, wrap=wrap))
 
 
-def register_as_default(
-    streaming: bool = True,
-    compress_html: bool = True,
-):
-  """Registers treescope as the default IPython renderer.
-
-  This tells IPython to use treescope as a renderer for any object
-  that doesn't have a specific renderer registered with IPython directly.
-
-  Treescope will be configured to produce an HTML representation of most
-  objects that do not have their own custom renderers. It will also be
-  configured to produce summaries of jax.Array in text mode. Note that due to
-  the way that IPython's text prettyprinter works, we can't easily set it up
-  as a fallback renderer in text mode because IPython will prefer to use
-  ordinary `repr` if it exists.
-
-  Note that this hooks into every use of ``IPython.display.display(...)``. To
-  avoid messing up ordinary display objects, if the object has a _repr_html_
-  method already, we defer to that. (But if it's a structure containing display
-  objects, we still use treescope as normal.)
-
-  If the root object being rendered defines the special method
-  `__treescope_root_repr__`, that method will be assumed to take no arguments
-  and return a representation of the root object in Treescope's intermediate
-  representation. This can be used to fully customize the rendering of a
-  particular type of object. (Most types should instead define
-  `__treescope_repr__`, which allows the rendering to be customized at any level
-  of the tree, not just the root.)
-
-  Args:
-    streaming: Whether to render in streaming mode, which immediately displays
-      the structure of the output while computing more expensive leaf
-      renderings. This is useful in interactive contexts, but can mess with
-      other users of IPython's formatting because the final rendered HTML is
-      empty.
-    compress_html: Whether to zlib-compress (i.e. zip) treescope renderings to
-      reduce their size when transmitted to the browser or saved into a
-      notebook.
-
-  Raises:
-    RuntimeError: If IPython is not available.
-  """
-  if IPython is None:
-    raise RuntimeError("Cannot use `register_as_default` outside of IPython.")
-
+def _make_html_printer(streaming: bool, compress_html: bool):
+  """Builds IPython's fallback HTML printer for Treescope."""
   ipython_display = IPython.display
 
   def _render_for_ipython(value):
@@ -307,9 +264,59 @@ def register_as_default(
     assert output_stealer is not None
     return output_stealer
 
+  return _render_for_ipython
+
+
+def register_as_default(
+    streaming: bool = True,
+    compress_html: bool = True,
+):
+  """Registers treescope as the default IPython renderer.
+
+  This tells IPython to use treescope as a renderer for any object
+  that doesn't have a specific renderer registered with IPython directly.
+
+  Treescope will be configured to produce an HTML representation of most
+  objects that do not have their own custom renderers. It will also be
+  configured to produce summaries of jax.Array in text mode. Note that due to
+  the way that IPython's text prettyprinter works, we can't easily set it up
+  as a fallback renderer in text mode because IPython will prefer to use
+  ordinary `repr` if it exists.
+
+  Note that this hooks into every use of ``IPython.display.display(...)``. To
+  avoid messing up ordinary display objects, if the object has a _repr_html_
+  method already, we defer to that. (But if it's a structure containing display
+  objects, we still use treescope as normal.)
+
+  If the root object being rendered defines the special method
+  `__treescope_root_repr__`, that method will be assumed to take no arguments
+  and return a representation of the root object in Treescope's intermediate
+  representation. This can be used to fully customize the rendering of a
+  particular type of object. (Most types should instead define
+  `__treescope_repr__`, which allows the rendering to be customized at any level
+  of the tree, not just the root.)
+
+  Args:
+    streaming: Whether to render in streaming mode, which immediately displays
+      the structure of the output while computing more expensive leaf
+      renderings. This is useful in interactive contexts, but can mess with
+      other users of IPython's formatting because the final rendered HTML is
+      empty.
+    compress_html: Whether to zlib-compress (i.e. zip) treescope renderings to
+      reduce their size when transmitted to the browser or saved into a
+      notebook.
+
+  Raises:
+    RuntimeError: If IPython is not available.
+  """
+  if IPython is None:
+    raise RuntimeError("Cannot use `register_as_default` outside of IPython.")
+
   display_formatter = IPython.get_ipython().display_formatter
   cur_html_formatter = display_formatter.formatters["text/html"]
-  cur_html_formatter.for_type(object, _render_for_ipython)
+  cur_html_formatter.for_type(
+      object, _make_html_printer(streaming, compress_html)
+  )
 
   def _render_as_text_oneline(value, p, cycle):
     del cycle
@@ -477,6 +484,44 @@ if IPython is not None:
 else:
   AutovisualizerMagic = None  # pylint: disable=invalid-name
   ContextManagerMagic = None  # pylint: disable=invalid-name
+
+
+def register_treescope_magic():
+  """Registers the ``%%treescope`` magic for single-cell HTML rendering.
+
+  Use this instead of `register_as_default` to opt in one cell at a time.
+  IPython still handles the final expression, including saving its value in
+  ``Out``. Type-specific display methods take precedence as usual. This does
+  not change the active autovisualizer.
+
+  Raises:
+    RuntimeError: If there is no active IPython shell.
+  """
+  shell = IPython.get_ipython() if IPython is not None else None
+  if shell is None:
+    raise RuntimeError(
+        "Cannot use `register_treescope_magic` outside of IPython."
+    )
+
+  def treescope_magic(line, cell):
+    """Use Treescope to display objects in this cell."""
+    if line.strip():
+      raise ValueError("%%treescope takes no arguments.")
+    formatter = shell.display_formatter.formatters["text/html"]
+    # Return HTML through IPython's normal display hook. Streaming would
+    # require reordering the shell's formatters, as in register_as_default.
+    previous = formatter.for_type(
+        object, _make_html_printer(streaming=False, compress_html=True)
+    )
+    try:
+      shell.run_cell(cell)
+    finally:
+      if previous is None:
+        formatter.pop(object, None)
+      else:
+        formatter.for_type(object, previous)
+
+  shell.register_magic_function(treescope_magic, "cell", "treescope")
 
 
 def register_autovisualize_magic():

@@ -43,6 +43,24 @@ For more control, you can configure these individually:
   register_as_default
   register_autovisualize_magic
   register_context_manager_magic
+  register_treescope_magic
+
+To choose the cells that use Treescope, register a separate cell magic once
+without calling ``basic_interactive_setup`` or ``register_as_default``::
+
+  import treescope
+  treescope.register_treescope_magic()
+
+Then start a cell with ``%%treescope`` to render its output as HTML::
+
+  %%treescope
+  results = {"loss": [0.4, 0.2], "accuracy": [0.7, 0.9]}
+  results
+
+IPython keeps the original dictionary in ``Out``. Subsequent cells use their
+usual display settings. The magic uses the current autovisualizer. To also
+enable automatic array visualization for one cell, register
+``register_autovisualize_magic()`` and put ``%%autovisualize`` on the next line.
 
 
 Automatic visualization

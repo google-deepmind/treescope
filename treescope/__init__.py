@@ -88,6 +88,7 @@ from ._internal.api.ipython_integration import (
     register_as_default,
     register_autovisualize_magic,
     register_context_manager_magic,
+    register_treescope_magic,
     show,
 )
 
