@@ -346,11 +346,20 @@ def render_array(
   # axes to the rows and columns until we've assigned all of them, trying to
   # balance rows and columns.
 
+  non_slider_axes_and_edges = [
+      (ax, edge_items)
+      for ax, edge_items in zip(
+          array_axis_info, edge_items_per_axis, strict=True
+      )
+      if ax not in slider_infos
+  ]
   row_infos, column_infos = arrayviz_impl.infer_rows_and_columns(
-      all_axes=[ax for ax in array_axis_info if ax not in slider_infos],
+      all_axes=[ax for ax, _ in non_slider_axes_and_edges],
       known_rows=row_infos,
       known_columns=column_infos,
-      edge_items_per_axis=edge_items_per_axis,
+      edge_items_per_axis=tuple(
+          edge_items for _, edge_items in non_slider_axes_and_edges
+      ),
   )
 
   return figures_impl.TreescopeFigure(

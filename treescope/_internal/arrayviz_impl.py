@@ -305,6 +305,11 @@ def infer_rows_and_columns(
   """
   if edge_items_per_axis is None:
     edge_items_per_axis = (None,) * len(all_axes)
+  elif len(edge_items_per_axis) != len(all_axes):
+    raise ValueError(
+        "`edge_items_per_axis` must have the same length as `all_axes`, got"
+        f" {len(edge_items_per_axis)} vs {len(all_axes)}."
+    )
 
   if not known_rows and not known_columns and len(all_axes) == 2:
     ax_a, ax_b = all_axes
@@ -321,7 +326,7 @@ def infer_rows_and_columns(
 
   truncated_sizes = {
       ax: ax.size if edge_items is None else 2 * edge_items + 1
-      for ax, edge_items in zip(all_axes, edge_items_per_axis)
+      for ax, edge_items in zip(all_axes, edge_items_per_axis, strict=True)
   }
   unassigned = [
       ax for ax in all_axes if ax not in known_rows and ax not in known_columns
