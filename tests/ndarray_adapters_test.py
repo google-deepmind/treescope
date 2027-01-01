@@ -332,6 +332,64 @@ class NdarrayAdaptersTest(parameterized.TestCase):
         self.assertIsInstance(res, str)
         self.assertNotIn("arrayviz", res)
 
+  def test_render_array_with_sliders_and_truncation_aligns_edge_items(self):
+    import json  # pylint: disable=g-import-not-at-top
+    from treescope._internal import arrayviz_impl  # pylint: disable=g-import-not-at-top
+
+    shape = (1000, 4, 300, 6)
+    arr = np.zeros(shape, dtype=np.float32)
+    edge_items = arrayviz_impl.infer_balanced_truncation(
+        shape, maximum_size=500, cutoff_size_per_axis=50, minimum_edge_items=5
+    )
+
+    for sliders in ([0], [0, 2], [2]):
+      with self.subTest(sliders=sliders):
+        fig = treescope.render_array(
+            arr,
+            sliders=sliders,
+            truncate=True,
+            maximum_size=500,
+            cutoff_size_per_axis=50,
+            minimum_edge_items=5,
+        )
+        match = re.search(
+            r'<script type="application/json">(.*?)</script>',
+            fig.treescope_part.html_src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        cfg = json.loads(match.group(1))
+        axes = [
+            ndarray_adapters.PositionalAxisInfo(i, s)
+            for i, s in enumerate(shape)
+        ]
+        keep = [i for i in range(len(shape)) if i not in sliders]
+        exp_rows, exp_cols = arrayviz_impl.infer_rows_and_columns(
+            all_axes=[axes[i] for i in keep],
+            edge_items_per_axis=tuple(edge_items[i] for i in keep),
+        )
+        self.assertEqual(
+            [s["name"] for s in cfg["yAxisSpecs"]],
+            [f"a{ax.axis_logical_index}" for ax in exp_rows],
+        )
+        self.assertEqual(
+            [s["name"] for s in cfg["xAxisSpecs"]],
+            [f"a{ax.axis_logical_index}" for ax in exp_cols],
+        )
+
+    # infer_rows_and_columns rejects mismatched edge_items_per_axis lengths.
+    axes = [
+        ndarray_adapters.PositionalAxisInfo(i, s) for i, s in enumerate(shape)
+    ]
+    with self.assertRaisesRegex(ValueError, "same length"):
+      arrayviz_impl.infer_rows_and_columns(
+          all_axes=axes[1:], edge_items_per_axis=edge_items
+      )
+    with self.assertRaisesRegex(ValueError, "same length"):
+      arrayviz_impl.infer_rows_and_columns(
+          all_axes=axes[:2], edge_items_per_axis=(None, None, None)
+      )
+
 
 if __name__ == "__main__":
   absltest.main()
