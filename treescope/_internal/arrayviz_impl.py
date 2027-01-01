@@ -380,6 +380,9 @@ def infer_vmin_vmax(
     trim_outliers: bool,
 ) -> tuple[float, float]:
   """Infer reasonable lower and upper colormap bounds from an array."""
+  # Upcast to float64 so integer, boolean, and low-precision float inputs do not
+  # overflow, wrap around, or fail on unary negation / squaring.
+  array = np.asarray(array, dtype=np.float64)
   inferring_both_bounds = vmax is None and vmin is None
   finite_mask = np.logical_and(np.isfinite(array), mask)
   if not np.any(finite_mask):
@@ -438,6 +441,8 @@ def infer_abs_min_max(
     array: np.ndarray, mask: np.ndarray
 ) -> tuple[float, float]:
   """Infer smallest and largest absolute values in array."""
+  # Upcast to float64 to avoid signed-min overflow in np.abs (e.g. int8(-128)).
+  array = np.asarray(array, dtype=np.float64)
   finite_mask = np.logical_and(np.isfinite(array), mask)
   absmin = np.min(
       np.where(np.logical_and(finite_mask, array != 0), np.abs(array), np.inf)

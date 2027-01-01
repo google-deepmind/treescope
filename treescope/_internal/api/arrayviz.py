@@ -598,7 +598,7 @@ def _render_pretruncated(
         " cast it to an integer array first."
     )
 
-  if inferred_continuous:
+  if continuous:
     # Cast to float32 to ensure we can easily manipulate the truncated data.
     truncated_array_data = truncated_array_data.astype(np.float32)
 
