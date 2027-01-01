@@ -198,6 +198,71 @@ class NdarrayAdaptersTest(parameterized.TestCase):
     with self.assertRaisesRegex(ValueError, "not JSON compliant"):
       treescope.render_array(array, vmax=np.inf)
 
+  @parameterized.named_parameters(
+      ("int8_overflow", np.array([[12, -12], [12, -12]], dtype=np.int8), 12.0),
+      ("int8_min", np.array([[100, -100], [127, -128]], dtype=np.int8), 128.0),
+      (
+          "int16_min",
+          np.array([[200, -200], [30000, -32768]], dtype=np.int16),
+          32768.0,
+      ),
+      (
+          "int32_large",
+          np.array([[50_000, -50_000], [100_000, -100_000]], dtype=np.int32),
+          100_000.0,
+      ),
+      ("int64", np.array([[10, -10], [20, -20]], dtype=np.int64), 20.0),
+      ("uint8", np.array([[0, 10], [15, 20]], dtype=np.uint8), 20.0),
+      ("bool", np.array([[True, False], [False, True]], dtype=bool), 1.0),
+      ("int8_zeros", np.zeros((2, 2), dtype=np.int8), 0.0),
+  )
+  def test_render_integer_and_bool_as_continuous(self, array, expected_max_abs):
+    import json  # pylint: disable=g-import-not-at-top
+    from treescope._internal import arrayviz_impl  # pylint: disable=g-import-not-at-top
+
+    for trim_outliers in (True, False):
+      with self.subTest(trim_outliers=trim_outliers):
+        fig = treescope.render_array(
+            array, continuous=True, trim_outliers=trim_outliers
+        )
+        match = re.search(
+            r'<script type="application/json">(.*?)</script>',
+            fig.treescope_part.html_src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        cfg = json.loads(match.group(1))
+        cmap = cfg["colormapConfig"]
+        self.assertEqual(cmap["rawMaxAbs"], expected_max_abs)
+        if expected_max_abs > 0:
+          self.assertLess(cmap["min"], 0.0)
+          self.assertGreater(cmap["max"], 0.0)
+          self.assertAlmostEqual(cmap["min"], -cmap["max"])
+        else:
+          self.assertEqual(cmap["min"], 0.0)
+          self.assertEqual(cmap["max"], 0.0)
+
+    # Also verify direct calls to infer_vmin_vmax and infer_abs_min_max.
+    mask = np.ones_like(array, dtype=bool)
+    vmin, vmax = arrayviz_impl.infer_vmin_vmax(
+        array, mask, vmin=None, vmax=None, around_zero=True, trim_outliers=True
+    )
+    self.assertTrue(np.isfinite(vmin) and np.isfinite(vmax))
+    self.assertLessEqual(vmin, vmax)
+    _, raw_max_abs = arrayviz_impl.infer_abs_min_max(array, mask)
+    self.assertEqual(float(raw_max_abs), expected_max_abs)
+
+  def test_infer_vmin_vmax_float16_does_not_overflow_outliers(self):
+    from treescope._internal import arrayviz_impl  # pylint: disable=g-import-not-at-top
+
+    arr = np.array([1.0] * 100 + [300.0], dtype=np.float16)
+    mask = np.ones_like(arr, dtype=bool)
+    vmin, vmax = arrayviz_impl.infer_vmin_vmax(
+        arr, mask, vmin=None, vmax=None, around_zero=True, trim_outliers=True
+    )
+    self.assertTrue(np.isfinite(vmin) and np.isfinite(vmax))
+    self.assertLess(vmax, 100.0)
+
   def test_edge_items_must_be_positive(self):
     array = np.zeros((3, 100_000), dtype=np.float32)
     with self.subTest("explicit"):
